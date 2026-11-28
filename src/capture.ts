@@ -5,19 +5,43 @@ export function captureRequest(entry: chrome.devtools.network.Request): Promise<
   return new Promise(resolve => {
     const request = entry.request;
     const response = entry.response;
-    const url = new URL(request.url);
+    let parsed: URL;
+    try { parsed = new URL(request.url); } catch { parsed = new URL("https://unknown.invalid/"); }
+    const endpointKey = request.method.toUpperCase() + " " + parsed.hostname + parsed.pathname;
     const postData = request.postData?.text ?? "";
-    entry.getContent((content, encoding) => {
-      const body = encoding === "base64" ? "[Base64 response omitted from preview]" : redactText(content ?? "");
+    const queryString = (request.queryString ?? []).map(({name,value}) => ({
+      name,
+      value: /(?:password|token|secret|key|session|csrf|xsrf|credential)/i.test(name) ? "[REDACTED]" : value
+    }));
+    let settled = false;
+    const finish = (content: string, encoding: string) => {
+      if (settled) return;
+      settled = true;
       resolve({
-        id: crypto.randomUUID(), startedDateTime: entry.startedDateTime, time: entry.time,
-        method: request.method, url: safeUrl(request.url), hostname: url.hostname, path: url.pathname,
-        status: response.status, statusText: response.statusText, mimeType: response.content.mimeType,
-        requestHeaders: redactHeaders(request.headers), responseHeaders: redactHeaders(response.headers),
-        queryString: request.queryString.map(({name,value}) => ({name, value: /(token|secret|key|password|session)/i.test(name) ? "[REDACTED]" : value})),
-        requestBody: redactText(postData), responseBody: body, responseSize: response.content.size,
-        initiator: entry.initiator?.type
+        id: crypto.randomUUID(),
+        startedDateTime: entry.startedDateTime,
+        time: Number(entry.time) || 0,
+        method: request.method.toUpperCase(),
+        url: safeUrl(request.url),
+        hostname: parsed.hostname,
+        path: parsed.pathname,
+        status: response.status,
+        statusText: response.statusText,
+        mimeType: response.content.mimeType || "",
+        requestHeaders: redactHeaders(request.headers ?? []),
+        responseHeaders: redactHeaders(response.headers ?? []),
+        queryString,
+        requestBody: redactText(postData),
+        responseBody: encoding === "base64" ? "[Binary response omitted from text preview]" : redactText(content ?? ""),
+        responseSize: response.content.size || 0,
+        initiator: entry.initiator?.type,
+        endpointKey,
+        label: "",
+        notes: ""
       });
-    });
+    };
+    try { entry.getContent((content, encoding) => finish(content ?? "", encoding)); }
+    catch { finish("", ""); }
+    window.setTimeout(() => finish("", ""), 2500);
   });
 }
