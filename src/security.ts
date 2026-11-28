@@ -14,7 +14,14 @@ export function redactText(input: string): string {
       return value;
     };
     return JSON.stringify(clean(parsed), null, 2);
-  } catch { return input; }
+  } catch {
+    if (/^[^\r\n&=]+=[^\r\n]*(?:&[^\r\n]+=[^\r\n]*)*$/.test(input.trim())) {
+      const params = new URLSearchParams(input);
+      for (const key of [...params.keys()]) if (SECRET_FIELD.test(key)) params.set(key, "[REDACTED]");
+      return params.toString();
+    }
+    return input;
+  }
 }
 export function safeUrl(raw: string): string {
   try { const url = new URL(raw); for (const key of [...url.searchParams.keys()]) if (SECRET_FIELD.test(key)) url.searchParams.set(key, "[REDACTED]"); return url.toString(); }
