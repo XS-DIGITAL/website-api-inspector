@@ -1,30 +1,28 @@
 # Website API Inspector
 
-A local-first Chrome DevTools extension for inspecting network activity on websites you are authorized to test.
+A local-first Chrome DevTools extension for inspecting network activity on websites you own or are authorized to test.
 
-## Current status
+## Features
 
-**Early development — v0.1.0.** The initial dashboard and request-capture foundation are in place.
+- Chrome Extension Manifest V3 with a dedicated DevTools panel.
+- Live request capture for methods, URLs, status, timing, initiator, query parameters, headers, request payloads and response previews.
+- Search across URLs and captured text, plus method and status filters.
+- Endpoint explorer grouped by HTTP method, host and path.
+- Per-request interaction labels and developer notes.
+- Authentication-pattern observations for common auth headers and cookie sessions.
+- Generated Markdown API notes with example request/response data.
+- JSON session export and sanitized HAR 1.2 export.
+- cURL generation with redacted secrets omitted.
+- Explicit request replay editor, restricted to the inspected page's same origin.
+- Local session persistence through Chrome storage.
 
-### Included
-- Chrome Extension Manifest V3 scaffold
-- Dedicated Chrome DevTools panel
-- Live request capture through `chrome.devtools.network.onRequestFinished`
-- Request metadata, query parameters, request/response headers and response body preview
-- Search and HTTP method filtering
-- Local JSON session export
-- cURL generation for captured requests
-- Basic redaction of sensitive headers and common JSON/query parameter secrets
+## Important capture behavior
 
-### Planned
-- More robust redaction for form-encoded and multipart payloads
-- HAR export
-- Endpoint grouping and interaction labeling
-- Authentication/session pattern analysis
-- Editable request replay with explicit user confirmation
-- API documentation generation
+The DevTools panel must be open before the activity you want to capture. Open DevTools, select **API Inspector**, then reload the inspected website and perform the workflows you want to document. Chrome's DevTools network event stream is not a reliable way to recover traffic from before the panel was opened.
 
-## Development
+The panel stores its current capture session in the extension's local Chrome storage. Use **Clear session** when you want to remove the saved capture.
+
+## Install from source
 
 Requirements: Node.js 20+ and npm.
 
@@ -33,28 +31,25 @@ npm install
 npm run build
 ```
 
-The build output is written to `dist/`.
+1. Open `chrome://extensions`.
+2. Enable **Developer mode**.
+3. Select **Load unpacked** and choose the generated `dist` folder.
+4. Open the site you are authorized to inspect.
+5. Open DevTools and select **API Inspector**.
+6. Reload the site while the panel is open to capture its requests.
 
-## Load in Chrome
+After pulling code changes, run `npm run build` again and click **Reload** on the extension card in Chrome.
 
-1. Run `npm install` and `npm run build`.
-2. Open `chrome://extensions`.
-3. Enable **Developer mode**.
-4. Choose **Load unpacked** and select the generated `dist` folder.
-5. Open a website you are authorized to inspect.
-6. Open DevTools (F12) and select **API Inspector**.
+## Request replay
 
-For development, run `npm run dev` and use the generated extension build workflow after changes. Vite's dev server is for UI iteration; Chrome loads the packaged files from `dist`.
+Replay is deliberately constrained to the inspected page's current origin. It runs from that page's context so same-origin browser session behavior can be tested. Cross-origin replay is blocked. Review the method, URL, headers and body before executing. Replay may trigger real actions on the website; use a test account and safe test data.
 
-## Privacy and safety
+## Privacy and security
 
-Captured traffic stays in the browser session and is not sent to a remote service. The extension redacts common secret-bearing headers and JSON keys by default. Treat exports as sensitive regardless: request and response bodies can contain personal or confidential data. Only inspect sites and accounts you are authorized to test. The extension does not bypass authentication, anti-bot controls, access controls, or other security restrictions.
+Traffic is processed locally in the extension. Common sensitive headers and common secret-like JSON, query and form fields are redacted on a best-effort basis. Redaction is not guaranteed for arbitrary formats, nested binary payloads, unusual secret field names, or values embedded in free text. Treat every export as sensitive and review it before sharing. Cookie and authorization values are not exported as replay headers.
 
-## Architecture
+Authentication insights are heuristics only. They do not discover passwords, bypass access controls, defeat anti-bot protections, or infer undocumented token refresh mechanisms. Do not use this extension to access accounts, APIs, or data without permission.
 
-- `manifest.json`: Extension metadata and permissions
-- `src/devtools.ts`: Registers the DevTools panel
-- `src/capture.ts`: Converts DevTools network entries into local records
-- `src/security.ts`: Redaction helpers
-- `src/ui/App.tsx`: Inspector workspace
-- `src/ui/styles.css`: Dark developer dashboard
+## Build
+
+A GitHub Actions workflow runs the TypeScript/Vite production build on pushes and pull requests to `main`, then uploads the `dist/` folder as an artifact.
