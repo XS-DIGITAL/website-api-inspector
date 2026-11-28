@@ -1,108 +1,170 @@
 import { useEffect, useMemo, useState } from "react";
-import { Activity, Braces, ChevronRight, CirclePause, CirclePlay, Copy, Download, FileJson, Globe2, Search, ShieldCheck, Trash2, X } from "lucide-react";
+import { Activity, Braces, CirclePause, CirclePlay, Copy, Download, FileJson, FileText, Globe2, Search, ShieldCheck, Trash2, X, Layers, LockKeyhole, RefreshCw } from "lucide-react";
 import { captureRequest } from "../capture";
+import { buildMarkdownDocs, groupEndpoints, inferAuth } from "../analysis";
+import { buildHar } from "../har";
 import type { CapturedRequest } from "../types";
 
+type View = "requests" | "endpoints" | "auth" | "docs";
 type DetailTab = "overview" | "request" | "response" | "headers";
 const pretty = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value, null, 2);
+const saveFile = (name:string, data:string, type:string) => {
+  const blob = new Blob([data], {type}); const url = URL.createObjectURL(blob);
+  const a = document.createElement("a"); a.href=url; a.download=name; a.click();
+  window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
 
 export default function App() {
-  const [requests, setRequests] = useState<CapturedRequest[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [recording, setRecording] = useState(true);
-  const [filter, setFilter] = useState("");
-  const [method, setMethod] = useState("ALL");
-  const [tab, setTab] = useState<DetailTab>("overview");
-  const [copied, setCopied] = useState(false);
+  const [requests,setRequests] = useState<CapturedRequest[]>([]);
+  const [selectedId,setSelectedId] = useState<string|null>(null);
+  const [recording,setRecording] = useState(true);
+  const [filter,setFilter] = useState("");
+  const [method,setMethod] = useState("ALL");
+  const [statusFilter,setStatusFilter] = useState("ALL");
+  const [view,setView] = useState<View>("requests");
+  const [tab,setTab] = useState<DetailTab>("overview");
+  const [copied,setCopied] = useState(false);
+  const [loaded,setLoaded] = useState(false);
+  const [showResponse,setShowResponse] = useState(true);
 
   useEffect(() => {
-    const listener = (entry: chrome.devtools.network.Request) => {
+    chrome.storage.local.get(["wai-session-v1"], result => {
+      const saved = result["wai-session-v1"];
+      if (Array.isArray(saved)) setRequests(saved as CapturedRequest[]);
+      setLoaded(true);
+    });
+  }, []);
+  useEffect(() => {
+    if (loaded) chrome.storage.local.set({"wai-session-v1":requests});
+  }, [requests,loaded]);
+  useEffect(() => {
+    const listener = (entry:chrome.devtools.network.Request) => {
       if (!recording) return;
       void captureRequest(entry).then(item => {
-        setRequests(current => [item, ...current].slice(0, 2000));
+        setRequests(current => [item,...current].slice(0,3000));
         setSelectedId(current => current ?? item.id);
       });
     };
     chrome.devtools.network.onRequestFinished.addListener(listener);
     return () => chrome.devtools.network.onRequestFinished.removeListener(listener);
-  }, [recording]);
+  },[recording]);
 
-  const selected = requests.find(item => item.id === selectedId) ?? null;
-  const endpoints = useMemo(() => new Set(requests.map(item => item.method + " " + item.hostname + item.path)).size, [requests]);
-  const filtered = useMemo(() => requests.filter(item => {
-    const matchesMethod = method === "ALL" || item.method === method;
-    const haystack = [item.url, item.method, item.statusText, item.mimeType].join(" ").toLowerCase();
-    return matchesMethod && haystack.includes(filter.toLowerCase());
-  }), [requests, filter, method]);
-
-  const exportJson = () => {
-    const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), requests }, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob); const a = document.createElement("a");
-    a.href = url; a.download = "website-api-inspector-session.json"; a.click(); URL.revokeObjectURL(url);
+  const selected = requests.find(item=>item.id===selectedId) ?? null;
+  const endpoints = useMemo(()=>groupEndpoints(requests),[requests]);
+  const filtered = useMemo(()=>requests.filter(item=>{
+    const methodOk = method==="ALL" || item.method===method;
+    const statusOk = statusFilter==="ALL" || (statusFilter==="ERROR" ? item.status>=400 : statusFilter==="SUCCESS" ? item.status>=200 && item.status<400 : item.status===0);
+    const haystack=[item.url,item.method,item.statusText,item.mimeType,item.requestBody,item.responseBody,item.label].join(" ").toLowerCase();
+    return methodOk && statusOk && haystack.includes(filter.toLowerCase());
+  }),[requests,filter,method,statusFilter]);
+  const updateSelected = (patch:Partial<CapturedRequest>) => {
+    if (!selected) return;
+    setRequests(current=>current.map(item=>item.id===selected.id?{...item,...patch}:item));
   };
+  const exportJson = () => saveFile("website-api-inspector-session.json",JSON.stringify({exportedAt:new Date().toISOString(),requests},null,2),"application/json");
+  const exportHar = () => saveFile("website-api-inspector.har",JSON.stringify(buildHar(requests),null,2),"application/json");
+  const exportDocs = () => saveFile("api-notes.md",buildMarkdownDocs(requests),"text/markdown");
   const copyCurl = async () => {
     if (!selected) return;
-    const headers = selected.requestHeaders.filter(h => !/^(cookie|authorization|proxy-authorization)$/i.test(h.name) && h.value !== "[REDACTED]")
-      .map(h => ` -H ${JSON.stringify(h.name + ": " + h.value)}`).join("");
-    const body = selected.requestBody ? ` --data-raw ${JSON.stringify(selected.requestBody)}` : "";
-    await navigator.clipboard.writeText(`curl -X ${selected.method}${headers} ${body} ${JSON.stringify(selected.url)}`);
-    setCopied(true); window.setTimeout(() => setCopied(false), 1600);
+    const headers=selected.requestHeaders.filter(h=>! /^(cookie|authorization|proxy-authorization)$/i.test(h.name) && h.value!=="[REDACTED]")
+      .map(h=>` -H ${JSON.stringify(h.name+": "+h.value)}`).join("");
+    const body=selected.requestBody?` --data-raw ${JSON.stringify(selected.requestBody)}`:"";
+    await navigator.clipboard.writeText(`curl -X ${selected.method}${headers}${body} ${JSON.stringify(selected.url)}`);
+    setCopied(true); window.setTimeout(()=>setCopied(false),1500);
+  };
+  const selectEndpoint = (key:string) => {
+    const match=requests.find(item=>item.endpointKey===key);
+    if(match){setSelectedId(match.id);setView("requests");setTab("overview");}
   };
 
   return <div className="app-shell">
     <header className="topbar">
       <div className="brand"><div className="brand-mark">WI</div><div><strong>Website API Inspector</strong><small>Network intelligence workspace</small></div></div>
       <div className="top-actions">
-        <span className={recording ? "record-state live" : "record-state"}><i />{recording ? "Recording" : "Paused"}</span>
-        <button className="icon-button" title={recording ? "Pause capture" : "Resume capture"} onClick={() => setRecording(v => !v)}>{recording ? <CirclePause size={16}/> : <CirclePlay size={16}/>}</button>
-        <button className="icon-button" title="Clear session" onClick={() => {setRequests([]);setSelectedId(null);}}><Trash2 size={16}/></button>
-        <button className="export-button" onClick={exportJson}><Download size={15}/> Export JSON</button>
+        <span className={recording?"record-state live":"record-state"}><i/>{recording?"Recording":"Paused"}</span>
+        <button className="icon-button" title={recording?"Pause capture":"Resume capture"} onClick={()=>setRecording(v=>!v)}>{recording?<CirclePause size={16}/>:<CirclePlay size={16}/>}</button>
+        <button className="icon-button" title="Clear session" onClick={()=>{if(confirm("Clear all captured requests and saved session data?")){setRequests([]);setSelectedId(null);}}}><Trash2 size={16}/></button>
+        <button className="export-button" onClick={exportJson}><Download size={14}/> JSON</button>
+        <button className="export-button secondary-export" onClick={exportHar}><Download size={14}/> HAR</button>
       </div>
     </header>
-
     <section className="stats">
-      <div className="stat-card"><span>Total requests</span><strong>{requests.length.toLocaleString()}</strong><Activity size={18}/></div>
-      <div className="stat-card"><span>Unique endpoints</span><strong>{endpoints.toLocaleString()}</strong><Braces size={18}/></div>
-      <div className="stat-card"><span>JSON responses</span><strong>{requests.filter(r => /json/i.test(r.mimeType)).length.toLocaleString()}</strong><FileJson size={18}/></div>
-      <div className="stat-card"><span>Failed responses</span><strong>{requests.filter(r => r.status >= 400).length.toLocaleString()}</strong><ShieldCheck size={18}/></div>
+      <Stat label="Total requests" value={requests.length} icon={<Activity size={18}/>}/>
+      <Stat label="Unique endpoints" value={endpoints.length} icon={<Braces size={18}/>}/>
+      <Stat label="JSON responses" value={requests.filter(r=>/json/i.test(r.mimeType)).length} icon={<FileJson size={18}/>}/>
+      <Stat label="Failed responses" value={requests.filter(r=>r.status>=400).length} icon={<ShieldCheck size={18}/>}/>
     </section>
+    <nav className="view-nav">
+      {([["requests","Requests",Activity],["endpoints","Endpoints",Layers],["auth","Auth insights",LockKeyhole],["docs","API docs",FileText]] as const).map(([id,label,Icon])=>
+        <button key={id} className={view===id?"active":""} onClick={()=>setView(id)}><Icon size={14}/>{label}</button>)}
+    </nav>
 
-    <main className="workspace">
+    {view==="requests" && <main className="workspace">
       <section className="request-pane">
         <div className="pane-heading"><div><h2>Network requests</h2><p>Captured from the inspected tab</p></div><span className="count">{filtered.length}</span></div>
-        <div className="filters"><div className="search-box"><Search size={15}/><input value={filter} onChange={e => setFilter(e.target.value)} placeholder="Filter URL or method..."/></div>
-          <select value={method} onChange={e => setMethod(e.target.value)}><option>ALL</option>{["GET","POST","PUT","PATCH","DELETE","OPTIONS"].map(m=><option key={m}>{m}</option>)}</select>
+        <div className="filters">
+          <div className="search-box"><Search size={15}/><input value={filter} onChange={e=>setFilter(e.target.value)} placeholder="Search URL, payload, response..."/></div>
+          <select value={method} onChange={e=>setMethod(e.target.value)}><option value="ALL">All methods</option>{["GET","POST","PUT","PATCH","DELETE","OPTIONS","HEAD"].map(m=><option key={m}>{m}</option>)}</select>
+          <select value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="ALL">All status</option><option value="SUCCESS">2xx/3xx</option><option value="ERROR">4xx/5xx</option><option value="0">No status</option></select>
         </div>
         <div className="request-list">
-          {filtered.map(item => <button key={item.id} className={selectedId === item.id ? "request-row selected" : "request-row"} onClick={() => {setSelectedId(item.id);setTab("overview");}}>
-            <div className="request-line"><span className={"method method-"+item.method.toLowerCase()}>{item.method}</span><span className="status">{item.status || "—"}</span></div>
-            <strong title={item.url}>{item.path || item.url}</strong><small><Globe2 size={11}/>{item.hostname}</small>
+          {filtered.map(item=><button key={item.id} className={selectedId===item.id?"request-row selected":"request-row"} onClick={()=>{setSelectedId(item.id);setTab("overview");}}>
+            <div className="request-line"><span className={"method method-"+item.method.toLowerCase()}>{item.method}</span><span className={item.status>=400?"status error":"status"}>{item.status||"—"}</span></div>
+            <strong title={item.url}>{item.label?item.label+" · ":""}{item.path||item.url}</strong><small><Globe2 size={11}/>{item.hostname} <span>· {item.time.toFixed(0)} ms</span></small>
           </button>)}
-          {filtered.length === 0 && <div className="empty"><Activity size={24}/><strong>No requests captured yet</strong><p>Reload the inspected website or interact with it to generate network traffic.</p></div>}
+          {!filtered.length&&<Empty title="No requests captured" text="Open this panel before reloading the inspected website, then interact with the page to record its network activity."/>}
         </div>
       </section>
-
       <section className="detail-pane">
-        {selected ? <>
-          <div className="detail-heading"><div><span className="eyebrow">REQUEST DETAILS</span><h2>{selected.method} <span>{selected.status}</span></h2><p>{selected.url}</p></div><button className="icon-button" title="Close details" onClick={() => setSelectedId(null)}><X size={16}/></button></div>
+        {selected?<>
+          <div className="detail-heading"><div><span className="eyebrow">REQUEST DETAILS</span><h2>{selected.method} <span className={selected.status>=400?"error-text":""}>{selected.status||"Pending"}</span></h2><p>{selected.url}</p></div><button className="icon-button" title="Close details" onClick={()=>setSelectedId(null)}><X size={16}/></button></div>
           <nav className="tabs">{(["overview","request","response","headers"] as DetailTab[]).map(name=><button key={name} className={tab===name?"active":""} onClick={()=>setTab(name)}>{name[0].toUpperCase()+name.slice(1)}</button>)}</nav>
           <div className="detail-content">
-            {tab === "overview" && <><div className="info-grid"><Info label="Request method" value={selected.method}/><Info label="Status" value={selected.status + " " + selected.statusText}/><Info label="Content type" value={selected.mimeType || "Unknown"}/><Info label="Duration" value={selected.time.toFixed(1)+" ms"}/><Info label="Response size" value={formatBytes(selected.responseSize)}/><Info label="Host" value={selected.hostname}/></div>
-              <h3>Query parameters</h3>{selected.queryString.length ? <div className="key-list">{selected.queryString.map((p,i)=><div key={i}><code>{p.name}</code><span>{p.value}</span></div>)}</div> : <p className="muted">No query parameters.</p>}
-              <h3>Request payload</h3><Code value={selected.requestBody || "No request body."}/>
-              <div className="action-row"><button className="export-button" onClick={() => void copyCurl()}><Copy size={14}/>{copied?"Copied cURL":"Copy cURL"}</button></div>
+            {tab==="overview"&&<>
+              <div className="info-grid"><Info label="Request method" value={selected.method}/><Info label="Status" value={selected.status+" "+selected.statusText}/><Info label="Content type" value={selected.mimeType||"Unknown"}/><Info label="Duration" value={selected.time.toFixed(1)+" ms"}/><Info label="Response size" value={formatBytes(selected.responseSize)}/><Info label="Initiator" value={selected.initiator||"Unknown"}/></div>
+              <h3>Interaction label</h3><input className="edit-input" value={selected.label} onChange={e=>updateSelected({label:e.target.value})} placeholder="e.g. Sign in, Load dashboard, Search products"/>
+              <h3>Developer notes</h3><textarea className="edit-area" value={selected.notes} onChange={e=>updateSelected({notes:e.target.value})} placeholder="What triggered this request? Any dependencies or observations?"/>
+              <h3>Query parameters</h3>{selected.queryString.length?<KeyList items={selected.queryString}/>:<p className="muted">No query parameters.</p>}
+              <h3>Request payload</h3><Code value={selected.requestBody||"No request body."}/>
+              <div className="action-row"><button className="export-button" onClick={()=>void copyCurl()}><Copy size={14}/>{copied?"Copied cURL":"Copy cURL"}</button></div>
             </>}
-            {tab === "request" && <><h3>Request payload</h3><Code value={selected.requestBody || "No request body."}/><h3>Query parameters</h3><Code value={pretty(selected.queryString)}/></>}
-            {tab === "response" && <><div className="section-label">RESPONSE BODY</div><Code value={selected.responseBody || "No response body available."}/></>}
-            {tab === "headers" && <><h3>Request headers</h3><HeaderList items={selected.requestHeaders}/><h3>Response headers</h3><HeaderList items={selected.responseHeaders}/></>}
+            {tab==="request"&&<><h3>Request payload</h3><Code value={selected.requestBody||"No request body."}/><h3>Query parameters</h3><Code value={pretty(selected.queryString)}/></>}
+            {tab==="response"&&<><div className="section-label">RESPONSE BODY</div><Code value={selected.responseBody||"No text response body available."}/></>}
+            {tab==="headers"&&<><h3>Request headers</h3><HeaderList items={selected.requestHeaders}/><h3>Response headers</h3><HeaderList items={selected.responseHeaders}/></>}
           </div>
-        </> : <div className="empty detail-empty"><ChevronRight size={25}/><strong>Select a request</strong><p>Choose any captured network request to inspect its payload, response, headers and metadata.</p></div>}
+        </>:<Empty title="Select a request" text="Choose a captured request to inspect its metadata, payload, response and headers."/>}
       </section>
-    </main>
-    <footer><span><ShieldCheck size={13}/> Sensitive headers and common JSON secrets are redacted locally by default.</span><span>v0.1.0 · Local session</span></footer>
+    </main>}
+
+    {view==="endpoints"&&<section className="full-view">
+      <div className="pane-heading"><div><h2>Endpoint explorer</h2><p>Requests grouped by HTTP method, host and path</p></div><span className="count">{endpoints.length} endpoints</span></div>
+      <div className="endpoint-table"><div className="endpoint-head"><span>Endpoint</span><span>Calls</span><span>Status codes</span><span>Content types</span><span>Interaction</span></div>
+        {endpoints.map(endpoint=><button className="endpoint-row" key={endpoint.key} onClick={()=>selectEndpoint(endpoint.key)}>
+          <span><b className={"method method-"+endpoint.method.toLowerCase()}>{endpoint.method}</b><strong>{endpoint.path}</strong><small>{endpoint.hostname}</small></span>
+          <span>{endpoint.count}</span><span>{endpoint.statuses.join(", ")}</span><span>{endpoint.mimeTypes.join(", ")||"—"}</span><span>{endpoint.labels.join(", ")||"Unlabeled"}</span>
+        </button>)}
+        {!endpoints.length&&<Empty title="No endpoints yet" text="Capture requests to automatically build an endpoint catalogue."/>}
+      </div>
+    </section>}
+
+    {view==="auth"&&<section className="full-view">
+      <div className="pane-heading"><div><h2>Authentication observations</h2><p>Heuristics based on the traffic captured in this browser tab</p></div><LockKeyhole size={19}/></div>
+      <div className="insight-list">{inferAuth(requests).map((finding,i)=><div className="insight" key={i}><ShieldCheck size={17}/><p>{finding}</p></div>)}</div>
+      <div className="notice"><strong>Important limitations</strong><p>This is pattern detection, not authentication reverse engineering. It cannot establish how credentials are issued, refreshed, revoked, or validated. Secret values remain redacted. Use the site's documented authentication flow and only test accounts you control.</p></div>
+      <h3 className="subheading">Observed credential-related headers</h3><div className="key-list">{[...new Set(requests.flatMap(r=>r.requestHeaders.filter(h=>/auth|token|cookie|key|session/i.test(h.name)).map(h=>h.name)))].map(name=><div key={name}><code>{name}</code><span>Observed · value redacted</span></div>)}{!requests.some(r=>r.requestHeaders.some(h=>/auth|token|cookie|key|session/i.test(h.name)))&&<p className="muted">No matching headers observed in this session.</p>}</div>
+    </section>}
+
+    {view==="docs"&&<section className="full-view">
+      <div className="pane-heading"><div><h2>Generated API notes</h2><p>Draft documentation inferred from captured requests. Review before relying on it.</p></div><button className="export-button" onClick={exportDocs}><Download size={14}/> Export Markdown</button></div>
+      <div className="docs-preview"><pre>{requests.length?buildMarkdownDocs(requests):"# API Notes\n\nCapture some requests to generate endpoint documentation."}</pre></div>
+    </section>}
+    <footer><span><ShieldCheck size={13}/> Local-only capture · common secrets redacted best-effort</span><span><RefreshCw size={12}/> Session auto-saved in Chrome storage · v0.2.0</span></footer>
   </div>;
 }
-function Info({label,value}:{label:string;value:string|number}) { return <div className="info-item"><span>{label}</span><strong>{value}</strong></div>; }
-function Code({value}:{value:string}) { return <pre className="code-block">{value}</pre>; }
-function HeaderList({items}:{items:{name:string;value:string}[]}) { return items.length ? <div className="key-list">{items.map((h,i)=><div key={i}><code>{h.name}</code><span>{h.value}</span></div>)}</div> : <p className="muted">No headers available.</p>; }
-function formatBytes(bytes:number) { if (!bytes) return "—"; return bytes < 1024 ? bytes+" B" : (bytes/1024).toFixed(1)+" KB"; }
+function Stat({label,value,icon}:{label:string;value:number;icon:React.ReactNode}){return <div className="stat-card"><span>{label}</span><strong>{value.toLocaleString()}</strong>{icon}</div>}
+function Info({label,value}:{label:string;value:string|number}){return <div className="info-item"><span>{label}</span><strong>{value}</strong></div>}
+function Code({value}:{value:string}){return <pre className="code-block">{value}</pre>}
+function KeyList({items}:{items:{name:string;value:string}[]}){return <div className="key-list">{items.map((p,i)=><div key={i}><code>{p.name}</code><span>{p.value}</span></div>)}</div>}
+function HeaderList({items}:{items:{name:string;value:string}[]}){return items.length?<KeyList items={items}/>:<p className="muted">No headers available.</p>}
+function Empty({title,text}:{title:string;text:string}){return <div className="empty"><Activity size={24}/><strong>{title}</strong><p>{text}</p></div>}
+function formatBytes(bytes:number){if(!bytes)return "—";return bytes<1024?bytes+" B":(bytes/1024).toFixed(1)+" KB"}
