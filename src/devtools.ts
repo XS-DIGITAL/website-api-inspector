@@ -1,0 +1,1 @@
+chrome.devtools.panels.create("API Inspector", "", "panel.html");
