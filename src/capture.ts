@@ -34,7 +34,7 @@ export function captureRequest(entry: chrome.devtools.network.Request): Promise<
         requestBody: redactText(postData).slice(0, 12000),
         responseBody: encoding === "base64" ? "[Binary response omitted from text preview]" : redactText(content ?? "").slice(0, 12000),
         responseSize: response.content.size || 0,
-        initiator: entry._initiator?.type,
+        initiator: (typeof entry._initiator === "string" ? entry._initiator : entry._initiator?.type),
         endpointKey,
         label: "",
         notes: ""
