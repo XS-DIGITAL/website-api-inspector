@@ -42,13 +42,13 @@ export default function App() {
     });
   }, []);
   useEffect(() => {
-    if (loaded) chrome.storage.local.set({"wai-session-v1":requests});
+    if (loaded) chrome.storage.local.set({"wai-session-v1":requests}, () => { if (chrome.runtime.lastError) console.warn("API Inspector session storage is full; clear older requests to continue saving.", chrome.runtime.lastError.message); });
   }, [requests,loaded]);
   useEffect(() => {
     const listener = (entry:chrome.devtools.network.Request) => {
       if (!recording) return;
       void captureRequest(entry).then(item => {
-        setRequests(current => [item,...current].slice(0,3000));
+        setRequests(current => [item,...current].slice(0,250));
         setSelectedId(current => current ?? item.id);
       });
     };
