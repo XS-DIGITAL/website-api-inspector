@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Website API Inspector",
+  "short_name": "API Inspector",
+  "version": "0.1.0",
+  "description": "Inspect, understand, document and export network requests made by websites you are authorized to test.",
+  "permissions": ["storage"],
+  "action": { "default_popup": "popup.html", "default_title": "Website API Inspector" },
+  "devtools_page": "devtools.html"
+}
