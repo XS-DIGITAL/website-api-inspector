@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import { Activity, Braces, CirclePause, CirclePlay, Copy, Download, FileJson, FileText, Globe2, Search, ShieldCheck, Trash2, X, Layers, LockKeyhole, RefreshCw } from "lucide-react";
 import { captureRequest } from "../capture";
 import { buildMarkdownDocs, groupEndpoints, inferAuth } from "../analysis";
@@ -194,7 +195,7 @@ export default function App() {
     <footer><span><ShieldCheck size={13}/> Local-only capture · common secrets redacted best-effort</span><span><RefreshCw size={12}/> Session auto-saved in Chrome storage · v0.2.0</span></footer>
   </div>;
 }
-function Stat({label,value,icon}:{label:string;value:number;icon:React.ReactNode}){return <div className="stat-card"><span>{label}</span><strong>{value.toLocaleString()}</strong>{icon}</div>}
+function Stat({label,value,icon}:{label:string;value:number;icon:ReactNode}){return <div className="stat-card"><span>{label}</span><strong>{value.toLocaleString()}</strong>{icon}</div>}
 function Info({label,value}:{label:string;value:string|number}){return <div className="info-item"><span>{label}</span><strong>{value}</strong></div>}
 function Code({value}:{value:string}){return <pre className="code-block">{value}</pre>}
 function KeyList({items}:{items:{name:string;value:string}[]}){return <div className="key-list">{items.map((p,i)=><div key={i}><code>{p.name}</code><span>{p.value}</span></div>)}</div>}
