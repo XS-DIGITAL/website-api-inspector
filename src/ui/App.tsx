@@ -25,7 +25,13 @@ export default function App() {
   const [tab,setTab] = useState<DetailTab>("overview");
   const [copied,setCopied] = useState(false);
   const [loaded,setLoaded] = useState(false);
-  const [showResponse,setShowResponse] = useState(true);
+  const [replayOpen,setReplayOpen] = useState(false);
+  const [replayMethod,setReplayMethod] = useState("GET");
+  const [replayUrl,setReplayUrl] = useState("");
+  const [replayHeaders,setReplayHeaders] = useState("{}");
+  const [replayBody,setReplayBody] = useState("");
+  const [replayResult,setReplayResult] = useState("");
+  const [replayBusy,setReplayBusy] = useState(false);
 
   useEffect(() => {
     chrome.storage.local.get(["wai-session-v1"], result => {
@@ -71,6 +77,32 @@ export default function App() {
     const body=selected.requestBody?` --data-raw ${JSON.stringify(selected.requestBody)}`:"";
     await navigator.clipboard.writeText(`curl -X ${selected.method}${headers}${body} ${JSON.stringify(selected.url)}`);
     setCopied(true); window.setTimeout(()=>setCopied(false),1500);
+  };
+  const prepareReplay = () => {
+    if(!selected) return;
+    setReplayMethod(selected.method); setReplayUrl(selected.url);
+    const safeHeaders = Object.fromEntries(selected.requestHeaders.filter(h=>h.value!=="[REDACTED]" && !/^(host|content-length|cookie|origin|referer)$/i.test(h.name)).map(h=>[h.name,h.value]));
+    setReplayHeaders(JSON.stringify(safeHeaders,null,2)); setReplayBody(selected.requestBody); setReplayResult(""); setReplayOpen(true);
+  };
+  const runReplay = () => {
+    let headers:Record<string,string>;
+    try { headers=JSON.parse(replayHeaders); if(!headers || Array.isArray(headers) || typeof headers!=="object") throw new Error("Headers must be a JSON object."); }
+    catch(e){setReplayResult("Invalid headers JSON: "+String(e));return;}
+    let target:URL;
+    try { target=new URL(replayUrl); } catch {setReplayResult("Enter a valid absolute URL.");return;}
+    setReplayBusy(true); setReplayResult("Checking inspected page origin…");
+    chrome.devtools.inspectedWindow.eval("location.origin",(origin,exceptionInfo)=>{
+      if(exceptionInfo || typeof origin!=="string"){setReplayBusy(false);setReplayResult("Could not read the inspected page origin.");return;}
+      if(target.origin!==origin){setReplayBusy(false);setReplayResult("Replay blocked: this first version only permits same-origin requests from the inspected page. Target origin: "+target.origin+"; page origin: "+origin);return;}
+      const safeHeaders=Object.fromEntries(Object.entries(headers).filter(([name])=>! /^(host|content-length|cookie|origin|referer)$/i.test(name)));
+      const options={method:replayMethod,headers:safeHeaders,credentials:"same-origin",...(replayMethod==="GET"||replayMethod==="HEAD"?{}:{body:replayBody})};
+      const expression="(async()=>{try{const r=await fetch("+JSON.stringify(target.toString())+","+JSON.stringify(options)+");const t=await r.text();return JSON.stringify({ok:true,status:r.status,statusText:r.statusText,headers:Array.from(r.headers.entries()),body:t.slice(0,16000)});}catch(e){return JSON.stringify({ok:false,error:String(e)});}})()";
+      chrome.devtools.inspectedWindow.eval(expression,(result,error)=>{
+        setReplayBusy(false);
+        if(error && error.isException){setReplayResult("Replay failed: "+(error.description||"Page execution error"));return;}
+        setReplayResult(typeof result==="string"?result:JSON.stringify(result,null,2));
+      });
+    });
   };
   const selectEndpoint = (key:string) => {
     const match=requests.find(item=>item.endpointKey===key);
@@ -126,7 +158,7 @@ export default function App() {
               <h3>Developer notes</h3><textarea className="edit-area" value={selected.notes} onChange={e=>updateSelected({notes:e.target.value})} placeholder="What triggered this request? Any dependencies or observations?"/>
               <h3>Query parameters</h3>{selected.queryString.length?<KeyList items={selected.queryString}/>:<p className="muted">No query parameters.</p>}
               <h3>Request payload</h3><Code value={selected.requestBody||"No request body."}/>
-              <div className="action-row"><button className="export-button" onClick={()=>void copyCurl()}><Copy size={14}/>{copied?"Copied cURL":"Copy cURL"}</button></div>
+              <div className="action-row"><button className="export-button" onClick={()=>void copyCurl()}><Copy size={14}/>{copied?"Copied cURL":"Copy cURL"}</button><button className="export-button secondary-export" onClick={prepareReplay}><RefreshCw size={14}/> Prepare replay</button></div>
             </>}
             {tab==="request"&&<><h3>Request payload</h3><Code value={selected.requestBody||"No request body."}/><h3>Query parameters</h3><Code value={pretty(selected.queryString)}/></>}
             {tab==="response"&&<><div className="section-label">RESPONSE BODY</div><Code value={selected.responseBody||"No text response body available."}/></>}
@@ -158,6 +190,7 @@ export default function App() {
       <div className="pane-heading"><div><h2>Generated API notes</h2><p>Draft documentation inferred from captured requests. Review before relying on it.</p></div><button className="export-button" onClick={exportDocs}><Download size={14}/> Export Markdown</button></div>
       <div className="docs-preview"><pre>{requests.length?buildMarkdownDocs(requests):"# API Notes\n\nCapture some requests to generate endpoint documentation."}</pre></div>
     </section>}
+    {replayOpen&&<div className="modal-backdrop"><section className="replay-modal"><div className="modal-head"><div><span className="eyebrow">REQUEST REPLAY</span><h2>Prepare and run request</h2></div><button className="icon-button" onClick={()=>setReplayOpen(false)}><X size={16}/></button></div><div className="notice"><strong>Same-origin safety restriction</strong><p>Replay runs in the inspected page context and is limited to that page’s origin. Browser-managed same-origin cookies may accompany the request. Review every field before running it.</p></div><label>Method<select className="edit-input" value={replayMethod} onChange={e=>setReplayMethod(e.target.value)}>{["GET","POST","PUT","PATCH","DELETE","HEAD"].map(m=><option key={m}>{m}</option>)}</select></label><label>Request URL<input className="edit-input" value={replayUrl} onChange={e=>setReplayUrl(e.target.value)}/></label><label>Headers (JSON object)<textarea className="edit-area replay-code" value={replayHeaders} onChange={e=>setReplayHeaders(e.target.value)}/></label><label>Request body<textarea className="edit-area replay-code" value={replayBody} onChange={e=>setReplayBody(e.target.value)} placeholder="Optional request body"/></label><div className="action-row"><button className="icon-button" onClick={()=>setReplayOpen(false)}>Cancel</button><button className="export-button" disabled={replayBusy} onClick={runReplay}>{replayBusy?"Running…":"Run same-origin replay"}</button></div>{replayResult&&<><h3>Replay result</h3><pre className="code-block replay-result">{replayResult}</pre></>}</section></div>}
     <footer><span><ShieldCheck size={13}/> Local-only capture · common secrets redacted best-effort</span><span><RefreshCw size={12}/> Session auto-saved in Chrome storage · v0.2.0</span></footer>
   </div>;
 }
